@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Private preview (dev)</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0A0A0B;color:#F2F3F3;font:16px system-ui,sans-serif}form{width:min(320px,88vw)}h1{font-size:22px;font-weight:500}p{color:#A9ABAC;font-size:14px}input,button{box-sizing:border-box;width:100%;height:48px;font:inherit;border-radius:0}input{background:#141415;color:inherit;border:1px solid #444;padding:0 12px;margin:12px 0}button{border:0;background:#F2F3F3;color:#0A0A0B}button:disabled{opacity:.5}#m{min-height:20px}</style></head>
+<body><form id="f"><h1>Private preview (dev)</h1><p>Connected to the DEV server. Use dev accounts and test cards only.</p>
+<label for="p">Preview password</label><input id="p" type="password" autocomplete="current-password" required><button id="b">Open</button><p id="m" role="alert"></p></form>
+<script>
+const $ = id => document.getElementById(id);
+const store = k => new Promise((ok, no) => { const r = indexedDB.open('gate-dev', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onerror = () => no(r.error); r.onsuccess = () => { const t = r.result.transaction('k', 'readwrite'); t.objectStore('k').put(k, 'key'); t.oncomplete = () => { r.result.close(); ok(); }; t.onerror = () => no(t.error); }; });
+$('f').onsubmit = async e => {
+  e.preventDefault(); $('b').disabled = true; $('m').textContent = 'Opening…';
+  try {
+    const kdf = await (await fetch('kdf.json', { cache: 'no-store' })).json();
+    const raw = await crypto.subtle.importKey('raw', new TextEncoder().encode($('p').value.trim()), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: Uint8Array.from(atob(kdf.salt), c => c.charCodeAt(0)), iterations: kdf.iterations }, raw, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    const b = await (await fetch('d/map', { cache: 'no-store' })).arrayBuffer();
+    try { await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12), additionalData: new TextEncoder().encode('map') }, key, b.slice(12)); }
+    catch (_) { $('m').textContent = 'Wrong password.'; $('b').disabled = false; return; }
+    await store(key);
+    await navigator.serviceWorker.register('sw.js');
+    const reg = await navigator.serviceWorker.ready;
+    await new Promise(ok => { const c = new MessageChannel(); c.port1.onmessage = ok; reg.active.postMessage('reset', [c.port2]); setTimeout(ok, 1500); });
+    location.href = 'app/';
+  } catch (_) { $('m').textContent = 'Could not open. Check your connection, or try another browser.'; $('b').disabled = false; }
+};
+</script></body></html>
