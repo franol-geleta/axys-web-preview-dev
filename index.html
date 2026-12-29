@@ -7,20 +7,50 @@
 <script>
 const $ = id => document.getElementById(id);
 const store = k => new Promise((ok, no) => { const r = indexedDB.open('gate-dev', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onerror = () => no(r.error); r.onsuccess = () => { const t = r.result.transaction('k', 'readwrite'); t.objectStore('k').put(k, 'key'); t.oncomplete = () => { r.result.close(); ok(); }; t.onerror = () => no(t.error); }; });
+const saved = () => new Promise((ok, no) => { const r = indexedDB.open('gate-dev', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onerror = () => no(r.error); r.onsuccess = () => { const g = r.result.transaction('k').objectStore('k').get('key'); g.onsuccess = () => { r.result.close(); ok(g.result); }; g.onerror = () => no(g.error); }; });
+const aes = bits => crypto.subtle.importKey('raw', bits, 'AES-GCM', false, ['decrypt']);
+const fits = async bits => {
+  const r = await fetch('d/map', { cache: 'no-store' });
+  if (!r.ok) throw Error('map');
+  const b = await r.arrayBuffer(), key = await aes(bits);
+  try { await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12), additionalData: new TextEncoder().encode('map') }, key, b.slice(12)); return true; }
+  catch (_) { return false; }
+};
+// Goes on only when the current worker says it can read the saved key.
+const enter = async () => {
+  const reg = await navigator.serviceWorker.register('sw.js?v=2', { scope: './' });
+  for (let i = 0; i < 40; i++) {
+    const w = reg.active;
+    if (w && w.scriptURL.endsWith('?v=2')) {
+      const ok = await new Promise(done => { const c = new MessageChannel(); c.port1.onmessage = m => done(m.data); w.postMessage('reset', [c.port2]); setTimeout(done, 3000); });
+      if (ok === 'ready') { location.href = 'app/'; return; }
+    }
+    await new Promise(r => setTimeout(r, 250));
+    if (i === 8 && !reg.installing && !reg.waiting && w) break;
+  }
+  throw Error('worker');
+};
+// A saved key opens the app without the password, at most once every 15 seconds so it can never loop.
+(async () => {
+  try {
+    const bits = await saved();
+    if (!(bits instanceof ArrayBuffer) || Date.now() - (+sessionStorage.gate || 0) < 15000) return;
+    sessionStorage.gate = Date.now(); $('b').disabled = true; $('m').textContent = 'Opening…';
+    if (await fits(bits)) return await enter();
+  } catch (_) {}
+  $('m').textContent = ''; $('b').disabled = false;
+})();
 $('f').onsubmit = async e => {
   e.preventDefault(); $('b').disabled = true; $('m').textContent = 'Opening…';
   try {
     const kdf = await (await fetch('kdf.json', { cache: 'no-store' })).json();
-    const raw = await crypto.subtle.importKey('raw', new TextEncoder().encode($('p').value.trim()), 'PBKDF2', false, ['deriveKey']);
-    const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: Uint8Array.from(atob(kdf.salt), c => c.charCodeAt(0)), iterations: kdf.iterations }, raw, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
-    const b = await (await fetch('d/map', { cache: 'no-store' })).arrayBuffer();
-    try { await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12), additionalData: new TextEncoder().encode('map') }, key, b.slice(12)); }
-    catch (_) { $('m').textContent = 'Wrong password.'; $('b').disabled = false; return; }
-    await store(key);
-    await navigator.serviceWorker.register('sw.js');
-    const reg = await navigator.serviceWorker.ready;
-    await new Promise(ok => { const c = new MessageChannel(); c.port1.onmessage = ok; reg.active.postMessage('reset', [c.port2]); setTimeout(ok, 1500); });
-    location.href = 'app/';
+    const raw = await crypto.subtle.importKey('raw', new TextEncoder().encode($('p').value.trim()), 'PBKDF2', false, ['deriveBits']);
+    // Saved as plain bytes: Safari hands a saved CryptoKey to the page but not to the worker.
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: Uint8Array.from(atob(kdf.salt), c => c.charCodeAt(0)), iterations: kdf.iterations }, raw, 256);
+    if (!await fits(bits)) { $('m').textContent = 'Wrong password.'; $('b').disabled = false; return; }
+    await store(bits);
+    sessionStorage.gate = Date.now();
+    await enter();
   } catch (_) { $('m').textContent = 'Could not open. Check your connection, or try another browser.'; $('b').disabled = false; }
 };
 </script></body></html>

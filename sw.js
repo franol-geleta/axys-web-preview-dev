@@ -10,14 +10,15 @@ async function open(key, id) {
 }
 async function ready() {
   if (state) return state;
-  const key = await readKey();
-  if (!key) return null;
+  const bits = await readKey();
+  if (!(bits instanceof ArrayBuffer)) return null;
+  const key = await crypto.subtle.importKey('raw', bits, 'AES-GCM', false, ['decrypt']);
   const map = JSON.parse(new TextDecoder().decode(await open(key, 'map')));
   return state = { key, map };
 }
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
-self.addEventListener('message', e => { if (e.data === 'reset') { state = null; e.ports[0]?.postMessage(1); } });
+self.addEventListener('message', e => { if (e.data === 'reset') { state = null; e.waitUntil(ready().catch(() => null).then(s => e.ports[0]?.postMessage(s ? 'ready' : 'no'))); } });
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
   if (u.origin === location.origin && u.pathname.startsWith(app)) e.respondWith(serve(e.request, decodeURIComponent(u.pathname.slice(app.length)) || 'index.html'));
